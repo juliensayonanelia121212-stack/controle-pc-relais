@@ -14,12 +14,12 @@
   body { margin: 0 auto; max-width: 480px; padding: 20px 16px 40px; font: 17px/1.45 system-ui, sans-serif; background: var(--fond); color: var(--encre); }
   h1 { font-size: 24px; margin: 0 0 16px; }
   label { display: block; margin: 12px 0 6px; }
-  input[type=password], input[type=number], input[type=time] { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
+  input[type=password], input[type=number], select { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--trait); border-radius: 8px; background: var(--fond); color: inherit; }
   button { font: inherit; width: 100%; min-height: 50px; margin-top: 10px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
   button.principal { background: #1e5aaa; border-color: #1e5aaa; color: #fff; font-weight: 600; }
   button.rouge { color: var(--rouge); border-color: var(--rouge); }
   button:disabled { opacity: .5; }
-  button:focus-visible, input:focus-visible { outline: 3px solid var(--bleu); outline-offset: 2px; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--bleu); outline-offset: 2px; }
   .ligne { display: flex; gap: 10px; align-items: flex-end; } .ligne > * { flex: 1; min-width: 0; }
   .case { display: flex; gap: 10px; align-items: center; } .case input { width: 22px; height: 22px; }
   .note { color: var(--discret); font-size: 15px; }
@@ -27,7 +27,7 @@
   ul { list-style: none; margin: 0; padding: 0; } li { padding: 10px 0; border-top: 1px solid var(--trait); overflow-wrap: anywhere; }
   li time { color: var(--discret); margin-right: 8px; }
   .jour { border-top: 1px solid var(--trait); padding: 10px 0 14px; } .jour .case { margin: 0 0 4px; font-weight: 600; }
-  .jour label:not(.case) { margin: 4px 0; font-size: 15px; color: var(--discret); } .jour input[type=time], .jour input[type=number] { padding: 10px 6px; }
+  .jour label:not(.case) { margin: 4px 0; font-size: 15px; color: var(--discret); } .jour select, .jour input[type=number] { height: 48px; padding: 0 6px; } .jour :disabled { opacity: .5; }
   h2 { font-size: 20px; margin: 4px 0; }
   [hidden] { display: none !important; }
 </style>
@@ -64,7 +64,7 @@
   <h2>Horaires et temps d'écran</h2>
   <p class="note" id="lecture"></p>
   <div id="semaine" hidden>
-    <p class="note">Jour décoché : PC interdit toute la journée. Fin à 23:59 : jusqu'à minuit. Maximum à 0 : sans limite.</p>
+    <p class="note">Jour décoché : PC interdit toute la journée. Touchez une heure pour la choisir dans la liste. Maximum à 0 : sans limite.</p>
     <div id="jours"></div>
     <button type="button" id="copier">Copier lundi sur mardi à vendredi</button>
     <button class="principal" id="envoyer">Envoyer au PC</button>
@@ -255,11 +255,23 @@ let reglages = null, reglagesHeure = 0, modifie = false;
 NOMS.forEach((nom, i) => {
   const d = document.createElement("div"); d.className = "jour";
   d.innerHTML = `<label class="case"><input type="checkbox" id="ok${i}"> ${nom}</label><div class="ligne">
-    <div><label for="de${i}">De</label><input type="time" id="de${i}" required></div>
-    <div><label for="a${i}">À</label><input type="time" id="a${i}" required></div>
+    <div><label for="de${i}">De</label><select id="de${i}"></select></div>
+    <div><label for="a${i}">À</label><select id="a${i}"></select></div>
     <div><label for="max${i}">Max (min)</label><input type="number" id="max${i}" inputmode="numeric" min="0" max="1440" required></div></div>`;
   $("jours").append(d);
+  for (let m = 0; m < 1440; m += 15) {
+    const h = String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+    $("de" + i).add(new Option(h));
+    if (m) $("a" + i).add(new Option(h));
+  }
+  $("a" + i).add(new Option("minuit", "23:59"));   // le PC lit 23:59 comme minuit
 });
+// Une heure réglée sur le PC peut ne pas être dans la liste (17:10) : on l'ajoute à sa place.
+function choisir(id, h) {
+  const s = $(id), o = [...s.options];
+  if (!o.some(x => x.value === h)) s.add(new Option(h), o.find(x => x.value > h) || null);
+  s.value = h;
+}
 const griser = () => NOMS.forEach((_, i) => { for (const c of ["de", "a", "max"]) $(c + i).disabled = !$("ok" + i).checked; });
 function recevoirReglages(t, heure) {
   if (heure < reglagesHeure || t.split(";").length !== 7) return;
@@ -272,14 +284,14 @@ function remplir() {
   reglages.split(";").forEach((j, i) => {
     const [ok, de, a, max] = j.split(",");
     $("ok" + i).checked = ok === "1"; $("max" + i).value = max;
-    $("de" + i).value = de.slice(0, 2) + ":" + de.slice(2); $("a" + i).value = a.slice(0, 2) + ":" + a.slice(2);
+    choisir("de" + i, de.slice(0, 2) + ":" + de.slice(2)); choisir("a" + i, a.slice(0, 2) + ":" + a.slice(2));
   });
   griser();
   $("lecture").textContent = "Réglages du PC reçus à " + new Date(reglagesHeure * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + ".";
 }
 $("jours").addEventListener("input", () => { modifie = true; griser(); });
 $("copier").addEventListener("click", () => {
-  for (let i = 1; i < 5; i++) { $("ok" + i).checked = $("ok0").checked; for (const c of ["de", "a", "max"]) $(c + i).value = $(c + "0").value; }
+  for (let i = 1; i < 5; i++) { $("ok" + i).checked = $("ok0").checked; $("max" + i).value = $("max0").value; for (const c of ["de", "a"]) choisir(c + i, $(c + "0").value); }
   modifie = true; griser();
 });
 $("regler").addEventListener("click", () => {
