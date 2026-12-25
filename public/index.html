@@ -156,11 +156,11 @@ $("acces").addEventListener("submit", ev => {
     cle = deriver($("code").value);
     const garde = !$("garder").checked || memoire.ecrire(cle);
     $("code").value = ""; $("entrer").disabled = false;
-    montrer();
+    montrer(); reprendre();
     dire(garde ? "" : "Ce navigateur ne peut pas retenir le code. Il sera redemandé.");
   }, 50);
 });
-$("oublier").addEventListener("click", () => { cle = null; suivi++; memoire.ecrire(null); $("reponses").textContent = ""; montrer(); dire(""); $("code").focus(); });
+$("oublier").addEventListener("click", () => { cle = null; suivi++; memoire.ecrire(null); $("reponses").textContent = ""; vus.clear(); montrer(); dire(""); $("code").focus(); });
 $("rallonge").addEventListener("click", () => {
   const n = Number($("minutes").value);
   if (!Number.isInteger(n) || n < 1 || n > 999) return dire("Indiquez entre 1 et 999 minutes.", "erreur");
@@ -190,25 +190,44 @@ async function envoyer(commande) {
   boutons.forEach(b => b.disabled = false);
 }
 
-// Cherche les réponses signées du PC pendant 5 minutes après la dernière commande.
-async function suivre(depuis) {
-  const moi = ++suivi, vus = new Set();
-  for (let i = 0; i < 30; i++) {
-    await new Promise(f => setTimeout(f, 10000));
-    if (moi !== suivi) return;
-    let brut;
-    try { brut = await (await fetch(SERVEUR + CANAL + "/json?poll=1&since=" + encodeURIComponent(depuis))).text(); } catch { continue; }
-    if (moi !== suivi) return;
-    for (const l of brut.split("\n")) {
-      let m; try { m = JSON.parse(l); } catch { continue; }
-      if (m.event !== "message" || vus.has(m.id)) continue;
-      vus.add(m.id);
-      const r = /^(PC : [^]*)\n#(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(m.message || "");
-      if (r && r[4] === signer(["cpc1", "pc", CANAL, r[2], r[3], r[1]].join("|")) && Math.abs(m.time - r[2]) <= 300) afficher(r[1], m.time);
-      else if (/^PC : commande refusée/.test(m.message || "")) dire("Le PC a refusé une commande. Vérifiez le code secret.", "erreur");
+// Affiche les réponses signées du PC. Relit tout depuis `depuis` : rien n'est perdu si la page a été fermée entre-temps.
+const vus = new Set();
+let derniere = 0;   // instant où la dernière réponse du PC a été affichée
+async function relever(depuis) {
+  let brut;
+  try { brut = await (await fetch(SERVEUR + CANAL + "/json?since=" + depuis)).text(); } catch { return; }
+  if (!cle) return;
+  for (const l of brut.split("\n")) {
+    let m; try { m = JSON.parse(l); } catch { continue; }
+    if (m.event !== "message" || vus.has(m.id)) continue;
+    vus.add(m.id);
+    const r = /^(PC : [^]*)\n#(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(m.message || "");
+    if (r && r[4] === signer(["cpc1", "pc", CANAL, r[2], r[3], r[1]].join("|")) && Math.abs(m.time - r[2]) <= 300) { afficher(r[1], m.time); derniere = Date.now(); }
+    else if (/^PC : commande refusée/.test(m.message || "") && Date.now() / 1000 - m.time < 300) {
+      dire("Le PC a refusé une commande. Touchez « Changer de code » et retapez le code secret.", "erreur");
+      suivi++;
     }
   }
 }
+
+// Attend la réponse du PC pendant 5 minutes après la dernière commande.
+async function suivre(depuis) {
+  const moi = ++suivi, debut = Date.now();
+  let repondu = false;
+  while (Date.now() - debut < 300000) {
+    await new Promise(f => setTimeout(f, 5000));
+    if (moi !== suivi) return;
+    await relever(depuis);
+    if (moi !== suivi) return;
+    if (derniere >= debut && !repondu) { repondu = true; dire("Le PC a répondu.", "ok"); }
+    const s = Math.round((Date.now() - debut) / 1000);
+    if (!repondu && s < 150) dire("Commande envoyée. Attente de la réponse du PC… " + s + " s", "ok");
+    else if (!repondu) dire("Le PC n'a pas encore répondu. Vérifiez qu'il est allumé et connecté. Sur le PC, la page « Téléphone » de Contrôle PC dit ce qui bloque. Si le QR code a changé, scannez-le de nouveau.", "erreur");
+  }
+}
+function reprendre() { if (cle && !document.hidden) relever(Math.floor(Date.now() / 1000) - 3600); }   // réponses de la dernière heure
+document.addEventListener("visibilitychange", reprendre);
+
 function afficher(texte, heure) {
   const li = document.createElement("li"), t = document.createElement("time");
   t.textContent = new Date(heure * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
@@ -217,7 +236,7 @@ function afficher(texte, heure) {
 
 window.addEventListener("hashchange", () => location.reload());   // nouveau QR code scanné, page déjà ouverte
 if (!PC) { $("acces").hidden = true; dire("Sur l'ordinateur, ouvrez Contrôle PC, page « Téléphone », et scannez le QR code avec ce téléphone.", "erreur"); }
-else { cle = memoire.lire(); montrer(); }
+else { cle = memoire.lire(); montrer(); reprendre(); }
 </script>
 </body>
 </html>
