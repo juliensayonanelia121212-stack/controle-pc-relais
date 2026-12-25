@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Contrôle PC</title>
 <style>
   :root { color-scheme: light dark; --fond:#fff; --encre:#20242c; --discret:#5a606c; --trait:#b4bac4; --bleu:#1e5aaa; --rouge:#b02828; --vert:#187846; }
@@ -60,6 +60,7 @@
   <button class="rouge" data-c="eteindre" data-q="Éteindre le PC ? Les applications seront fermées après 2 minutes.">Éteindre</button>
   <button class="rouge" data-c="bloquer" data-q="Bloquer le PC ? Il s'éteindra et restera bloqué jusqu'au déblocage.">Bloquer</button>
   <button id="regler">Horaires et temps d'écran</button>
+  <button id="alertes">Recevoir les alertes sur ce téléphone</button>
   <button id="oublier">Changer de code</button>
 </div>
 
@@ -240,6 +241,41 @@ async function voirPresence() {
 }
 setInterval(() => { if (cle && !document.hidden) voirPresence(); }, 30000);
 
+// Alertes : notification quand le PC est allumé alors qu'il n'est pas autorisé, même page fermée.
+const alertesPossibles = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+let abonnement = null;
+function nommerAlertes() { $("alertes").textContent = abonnement ? "Arrêter les alertes sur ce téléphone" : "Recevoir les alertes sur ce téléphone"; }
+async function lireAbonnement() {
+  if (!alertesPossibles) return;
+  try { abonnement = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() || null; } catch { }
+  nommerAlertes();
+}
+const poster = async (chemin, corps) => (await (await fetch(SERVEUR + CANAL + chemin, { method: "POST", body: JSON.stringify(corps) })).json()).code;
+$("alertes").addEventListener("click", async () => {
+  if (!alertesPossibles) return dire("Ce navigateur ne sait pas recevoir d'alertes. Ouvrez la page dans Chrome ou Samsung Internet, hors navigation privée.", "erreur");
+  $("alertes").disabled = true;
+  try {
+    if (abonnement) {
+      await poster("/desabonnement", abonnement); await abonnement.unsubscribe(); abonnement = null;
+      dire("Les alertes sont arrêtées sur ce téléphone.", "ok");
+    } else {
+      if (await Notification.requestPermission() !== "granted") {
+        dire("Le téléphone bloque les notifications de cette page. Autorisez-les dans les réglages du site, puis réessayez.", "erreur");
+        return;
+      }
+      dire("Activation des alertes…");
+      await navigator.serviceWorker.register("/sw.js");
+      const poste = await navigator.serviceWorker.ready, { cle: publique } = await (await fetch(SERVEUR + CANAL + "/abonnement")).json();
+      const a = await poste.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publique });
+      const code = await poster("/abonnement", a);
+      if (code < 200 || code > 299 || !code) { await a.unsubscribe(); throw new Error("code " + code); }
+      abonnement = a;
+      dire("Alertes activées. Une notification d'essai doit arriver sur ce téléphone.", "ok");
+    }
+  } catch (x) { dire("Les alertes n'ont pas pu être réglées (" + x.message + "). Réessayez.", "erreur"); }
+  finally { $("alertes").disabled = false; nommerAlertes(); }
+});
+
 // Affiche les réponses signées du PC. Relit tout depuis `depuis` : rien n'est perdu si la page a été fermée entre-temps.
 const vus = new Set();
 let derniere = 0;   // instant où la dernière réponse du PC a été affichée
@@ -365,7 +401,7 @@ function afficher(texte, heure) {
 
 window.addEventListener("hashchange", () => location.reload());   // nouveau QR code scanné, page déjà ouverte
 if (!PC) { $("acces").hidden = true; dire("Sur l'ordinateur, ouvrez Contrôle PC, page « Téléphone », et scannez le QR code avec ce téléphone.", "erreur"); }
-else { cle = memoire.lire(); montrer(); reprendre(); }
+else { cle = memoire.lire(); montrer(); reprendre(); lireAbonnement(); }
 </script>
 </body>
 </html>
