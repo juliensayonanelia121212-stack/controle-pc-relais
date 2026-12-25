@@ -14,7 +14,7 @@
   body { margin: 0 auto; max-width: 480px; padding: 20px 16px 40px; font: 17px/1.45 system-ui, sans-serif; background: var(--fond); color: var(--encre); }
   h1 { font-size: 24px; margin: 0 0 16px; }
   label { display: block; margin: 12px 0 6px; }
-  input[type=password], input[type=number] { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
+  input[type=password], input[type=number], input[type=time] { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
   button { font: inherit; width: 100%; min-height: 50px; margin-top: 10px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
   button.principal { background: #1e5aaa; border-color: #1e5aaa; color: #fff; font-weight: 600; }
   button.rouge { color: var(--rouge); border-color: var(--rouge); }
@@ -26,6 +26,9 @@
   #etat { min-height: 26px; margin: 18px 0 8px; font-weight: 600; } #etat.erreur { color: var(--rouge); } #etat.ok { color: var(--vert); }
   ul { list-style: none; margin: 0; padding: 0; } li { padding: 10px 0; border-top: 1px solid var(--trait); overflow-wrap: anywhere; }
   li time { color: var(--discret); margin-right: 8px; }
+  .jour { border-top: 1px solid var(--trait); padding: 10px 0 14px; } .jour .case { margin: 0 0 4px; font-weight: 600; }
+  .jour label:not(.case) { margin: 4px 0; font-size: 15px; color: var(--discret); } .jour input[type=time], .jour input[type=number] { padding: 10px 6px; }
+  h2 { font-size: 20px; margin: 4px 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -53,8 +56,21 @@
   <button data-c="debloquer">Débloquer</button>
   <button class="rouge" data-c="eteindre" data-q="Éteindre le PC ? Les applications seront fermées après 2 minutes.">Éteindre</button>
   <button class="rouge" data-c="bloquer" data-q="Bloquer le PC ? Il s'éteindra et restera bloqué jusqu'au déblocage.">Bloquer</button>
+  <button id="regler">Horaires et temps d'écran</button>
   <button id="oublier">Changer de code</button>
 </div>
+
+<form id="horaires" hidden>
+  <h2>Horaires et temps d'écran</h2>
+  <p class="note" id="lecture"></p>
+  <div id="semaine" hidden>
+    <p class="note">Jour décoché : PC interdit toute la journée. Fin à 23:59 : jusqu'à minuit. Maximum à 0 : sans limite.</p>
+    <div id="jours"></div>
+    <button type="button" id="copier">Copier lundi sur mardi à vendredi</button>
+    <button class="principal" id="envoyer">Envoyer au PC</button>
+  </div>
+  <button type="button" id="retour">Retour</button>
+</form>
 
 <p id="etat" role="status"></p>
 <ul id="reponses"></ul>
@@ -141,13 +157,13 @@ const signer = t => hexa(enOctets(hmac(preparer(Uint8Array.from(cle.match(/../g)
 
 const $ = id => document.getElementById(id);
 const NOM = "controlepc-" + CANAL + "." + SEL;
-let cle = null, suivi = 0;
+let cle = null, suivi = 0, edition = false;
 const memoire = {   // certains navigateurs refusent le stockage pour une page ouverte depuis un fichier
   lire() { try { return localStorage.getItem(NOM); } catch { return null; } },
   ecrire(v) { try { v ? localStorage.setItem(NOM, v) : localStorage.removeItem(NOM); return true; } catch { return false; } }
 };
 function dire(t, genre) { $("etat").textContent = t; $("etat").className = genre || ""; }
-function montrer() { $("acces").hidden = !!cle; $("commandes").hidden = !cle; }
+function montrer() { $("acces").hidden = !!cle; $("commandes").hidden = !cle || edition; $("horaires").hidden = !cle || !edition; }
 
 $("acces").addEventListener("submit", ev => {
   ev.preventDefault();
@@ -160,7 +176,7 @@ $("acces").addEventListener("submit", ev => {
     dire(garde ? "" : "Ce navigateur ne peut pas retenir le code. Il sera redemandé.");
   }, 50);
 });
-$("oublier").addEventListener("click", () => { cle = null; suivi++; memoire.ecrire(null); $("reponses").textContent = ""; vus.clear(); montrer(); dire(""); $("code").focus(); });
+$("oublier").addEventListener("click", () => { cle = null; suivi++; edition = false; reglages = null; reglagesHeure = 0; memoire.ecrire(null); $("reponses").textContent = ""; vus.clear(); montrer(); dire(""); $("code").focus(); });
 $("rallonge").addEventListener("click", () => {
   const n = Number($("minutes").value);
   if (!Number.isInteger(n) || n < 1 || n > 999) return dire("Indiquez entre 1 et 999 minutes.", "erreur");
@@ -172,8 +188,9 @@ for (const b of document.querySelectorAll("[data-c]"))
 async function envoyer(commande) {
   const heure = Math.floor(Date.now() / 1000), numero = hexa(crypto.getRandomValues(new Uint8Array(16)));
   const signature = signer(["cpc1", "tel", CANAL, heure, numero, commande].join("|"));
-  const boutons = document.querySelectorAll("#commandes button");
+  const boutons = document.querySelectorAll("#commandes button, #envoyer");
   boutons.forEach(b => b.disabled = true); dire("Envoi…");
+  let envoye = false;
   try {
     const r = await fetch(SERVEUR + CANAL, { method: "POST", body: ["cpc1", heure, numero, commande, signature].join(".") });
     if (!r.ok) throw new Error("le relais a répondu « erreur " + r.status + " », réessayez plus tard");
@@ -181,13 +198,15 @@ async function envoyer(commande) {
     if (Math.abs(m.time - heure) > 300) dire("L'heure du téléphone est fausse : le PC refusera la commande. Réglez l'heure automatique.", "erreur");
     else {
       dire("Commande envoyée. Le PC répond en une minute environ s'il est allumé." +
-        (/bloquer$/.test(commande) ? " S'il est éteint, l'ordre reste valable 3 jours et demi." : ""), "ok");
+        (/bloquer$|^horaires/.test(commande) ? " S'il est éteint, l'ordre reste valable 3 jours et demi." : ""), "ok");
       suivre(m.time);
+      envoye = true;
     }
   } catch (x) {
     dire("Commande non envoyée : " + (x instanceof TypeError ? "le téléphone n'arrive pas à joindre le relais, vérifiez sa connexion" : x.message) + ".", "erreur");
   }
   boutons.forEach(b => b.disabled = false);
+  return envoye;
 }
 
 // Affiche les réponses signées du PC. Relit tout depuis `depuis` : rien n'est perdu si la page a été fermée entre-temps.
@@ -201,8 +220,13 @@ async function relever(depuis) {
     let m; try { m = JSON.parse(l); } catch { continue; }
     if (m.event !== "message" || vus.has(m.id)) continue;
     vus.add(m.id);
-    const r = /^(PC : [^]*)\n#(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(m.message || "");
-    if (r && r[4] === signer(["cpc1", "pc", CANAL, r[2], r[3], r[1]].join("|")) && Math.abs(m.time - r[2]) <= 300) { afficher(r[1], m.time); derniere = Date.now(); }
+    const r = /^(PC : [^]*|REGLAGES [0-9,;]+)\n#(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(m.message || "");
+    if (r && r[4] === signer(["cpc1", "pc", CANAL, r[2], r[3], r[1]].join("|")) && Math.abs(m.time - r[2]) <= 300) {
+      derniere = Date.now();
+      if (r[1].startsWith("REGLAGES ")) recevoirReglages(r[1].slice(9), m.time);
+      else if (/car elle est mal formée/.test(r[1])) afficher("Contrôle PC doit être mis à jour sur le PC (version 2.6) pour régler les horaires d'ici.", m.time);
+      else afficher(r[1], m.time);
+    }
     else if (/^PC : commande refusée/.test(m.message || "") && Date.now() / 1000 - m.time < 300) {
       dire("Le PC a refusé une commande. Touchez « Changer de code » et retapez le code secret.", "erreur");
       suivi++;
@@ -225,6 +249,59 @@ async function suivre(depuis) {
     else if (!repondu) dire("Le PC n'a pas encore répondu. Vérifiez qu'il est allumé et connecté. Sur le PC, la page « Téléphone » de Contrôle PC dit ce qui bloque. Si le QR code a changé, scannez-le de nouveau.", "erreur");
   }
 }
+// Horaires : le PC envoie les siens, on les modifie, on les renvoie signés.
+const NOMS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+let reglages = null, reglagesHeure = 0, modifie = false;
+NOMS.forEach((nom, i) => {
+  const d = document.createElement("div"); d.className = "jour";
+  d.innerHTML = `<label class="case"><input type="checkbox" id="ok${i}"> ${nom}</label><div class="ligne">
+    <div><label for="de${i}">De</label><input type="time" id="de${i}" required></div>
+    <div><label for="a${i}">À</label><input type="time" id="a${i}" required></div>
+    <div><label for="max${i}">Max (min)</label><input type="number" id="max${i}" inputmode="numeric" min="0" max="1440" required></div></div>`;
+  $("jours").append(d);
+});
+const griser = () => NOMS.forEach((_, i) => { for (const c of ["de", "a", "max"]) $(c + i).disabled = !$("ok" + i).checked; });
+function recevoirReglages(t, heure) {
+  if (heure < reglagesHeure || t.split(";").length !== 7) return;
+  reglages = t; reglagesHeure = heure;
+  if (!modifie) remplir();
+}
+function remplir() {
+  $("semaine").hidden = !reglages;
+  if (!reglages) return;
+  reglages.split(";").forEach((j, i) => {
+    const [ok, de, a, max] = j.split(",");
+    $("ok" + i).checked = ok === "1"; $("max" + i).value = max;
+    $("de" + i).value = de.slice(0, 2) + ":" + de.slice(2); $("a" + i).value = a.slice(0, 2) + ":" + a.slice(2);
+  });
+  griser();
+  $("lecture").textContent = "Réglages du PC reçus à " + new Date(reglagesHeure * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + ".";
+}
+$("jours").addEventListener("input", () => { modifie = true; griser(); });
+$("copier").addEventListener("click", () => {
+  for (let i = 1; i < 5; i++) { $("ok" + i).checked = $("ok0").checked; for (const c of ["de", "a", "max"]) $(c + i).value = $(c + "0").value; }
+  modifie = true; griser();
+});
+$("regler").addEventListener("click", () => {
+  edition = true; modifie = false; montrer(); remplir();
+  if (!reglages) $("lecture").textContent = "Lecture des horaires du PC… Une minute environ, s'il est allumé.";
+  envoyer("reglages");
+});
+$("retour").addEventListener("click", () => { edition = false; montrer(); });
+$("horaires").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const l = [];
+  for (let i = 0; i < 7; i++) {
+    const ok = $("ok" + i).checked, de = $("de" + i).value, a = $("a" + i).value, max = Number($("max" + i).value);
+    if (ok && de >= a) return dire(NOMS[i] + " : l'heure de fin doit être après l'heure de début.", "erreur");
+    l.push([ok ? 1 : 0, de.replace(":", ""), a.replace(":", ""), max].join(","));
+  }
+  const ici = new Date(), j = (ici.getDay() + 6) % 7, h = ici.toTimeString().slice(0, 5);
+  const permis = $("ok" + j).checked && h >= $("de" + j).value && (h < $("a" + j).value || $("a" + j).value === "23:59");
+  if (!permis && !confirm("Avec ces horaires, le PC n'est pas autorisé en ce moment : il s'éteindra après un avertissement de 2 minutes. Envoyer quand même ?")) return;
+  if (await envoyer("horaires:" + l.join(";"))) { modifie = false; edition = false; montrer(); }
+});
+
 function reprendre() { if (cle && !document.hidden) relever(Math.floor(Date.now() / 1000) - 3600); }   // réponses de la dernière heure
 document.addEventListener("visibilitychange", reprendre);
 
