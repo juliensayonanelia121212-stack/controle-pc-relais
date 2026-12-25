@@ -198,8 +198,8 @@ async function envoyer(commande) {
     if (Math.abs(m.time - heure) > 300) dire("L'heure du téléphone est fausse : le PC refusera la commande. Réglez l'heure automatique.", "erreur");
     else {
       dire("Commande envoyée. Le PC répond en une minute environ s'il est allumé." +
-        (/bloquer$|^horaires/.test(commande) ? " S'il est éteint, l'ordre reste valable 3 jours et demi." : ""), "ok");
-      suivre(m.time);
+        (/bloquer$|^horaires/.test(commande) ? " S'il est en veille ou éteint, l'ordre reste valable 3 jours et demi." : ""), "ok");
+      suivre(m.time, commande);
       envoye = true;
     }
   } catch (x) {
@@ -234,19 +234,28 @@ async function relever(depuis) {
   }
 }
 
-// Attend la réponse du PC pendant 5 minutes après la dernière commande.
-async function suivre(depuis) {
+// Ce que devient une commande quand le PC dort.
+function attente(c) {
+  if (/bloquer$|^horaires/.test(c)) return "L'ordre n'est pas perdu : le PC l'appliquera tout seul à son réveil, pendant 3 jours et demi.";
+  if (c === "eteindre") return "« Éteindre » est abandonné après 3 minutes. Pour empêcher son utilisation au réveil, touchez « Bloquer ».";
+  if (c[0] === "+") return "La rallonge s'appliquera à son réveil, s'il reste du temps. Les minutes comptent depuis l'envoi.";
+  return "Il répondra à son réveil. S'il est déjà allumé, la page « Téléphone » de Contrôle PC dit ce qui bloque.";
+}
+
+// Attend la réponse du PC : souvent pendant 5 minutes, puis de temps en temps pendant 3 heures s'il dort.
+async function suivre(depuis, commande) {
   const moi = ++suivi, debut = Date.now();
   let repondu = false;
-  while (Date.now() - debut < 300000) {
-    await new Promise(f => setTimeout(f, 5000));
+  while (Date.now() - debut < (repondu ? 300000 : 10800000)) {
+    await new Promise(f => setTimeout(f, Date.now() - debut < 300000 ? 5000 : 30000));
     if (moi !== suivi) return;
+    if (document.hidden) continue;
     await relever(depuis);
     if (moi !== suivi) return;
     if (derniere >= debut && !repondu) { repondu = true; dire("Le PC a répondu.", "ok"); }
     const s = Math.round((Date.now() - debut) / 1000);
     if (!repondu && s < 150) dire("Commande envoyée. Attente de la réponse du PC… " + s + " s", "ok");
-    else if (!repondu) dire("Le PC n'a pas encore répondu. Vérifiez qu'il est allumé et connecté. Sur le PC, la page « Téléphone » de Contrôle PC dit ce qui bloque. Si le QR code a changé, scannez-le de nouveau.", "erreur");
+    else if (!repondu) dire("Le PC ne répond pas : il est sans doute en veille, éteint ou sans Internet. " + attente(commande), "erreur");
   }
 }
 // Horaires : le PC envoie les siens, on les modifie, on les renvoie signés.
