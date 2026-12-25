@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Contrôle PC</title>
+<style>
+  :root { color-scheme: light dark; --fond:#fff; --encre:#20242c; --discret:#5a606c; --trait:#b4bac4; --bleu:#1e5aaa; --rouge:#b02828; --vert:#187846; }
+  @media (prefers-color-scheme: dark) { :root { --fond:#14181f; --encre:#eceff4; --discret:#a3abb9; --trait:#49515f; --bleu:#3f7fd6; --rouge:#f08a8a; --vert:#6fcf9a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 480px; padding: 20px 16px 40px; font: 17px/1.45 system-ui, sans-serif; background: var(--fond); color: var(--encre); }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  label { display: block; margin: 12px 0 6px; }
+  input[type=password], input[type=number] { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
+  button { font: inherit; width: 100%; min-height: 50px; margin-top: 10px; border: 1px solid var(--trait); border-radius: 8px; background: transparent; color: inherit; }
+  button.principal { background: #1e5aaa; border-color: #1e5aaa; color: #fff; font-weight: 600; }
+  button.rouge { color: var(--rouge); border-color: var(--rouge); }
+  button:disabled { opacity: .5; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--bleu); outline-offset: 2px; }
+  .ligne { display: flex; gap: 10px; align-items: flex-end; } .ligne > * { flex: 1; min-width: 0; }
+  .case { display: flex; gap: 10px; align-items: center; } .case input { width: 22px; height: 22px; }
+  .note { color: var(--discret); font-size: 15px; }
+  #etat { min-height: 26px; margin: 18px 0 8px; font-weight: 600; } #etat.erreur { color: var(--rouge); } #etat.ok { color: var(--vert); }
+  ul { list-style: none; margin: 0; padding: 0; } li { padding: 10px 0; border-top: 1px solid var(--trait); overflow-wrap: anywhere; }
+  li time { color: var(--discret); margin-right: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Contrôle PC</h1>
+<noscript>
+  <style>#acces { display: none; }</style>
+  <p>Cette page a besoin de JavaScript. Ouvrez-la dans Chrome ou Samsung Internet.</p>
+</noscript>
+
+<form id="acces">
+  <label for="code">Code secret</label>
+  <input id="code" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+  <label class="case"><input id="garder" type="checkbox"> Rester connecté sur ce téléphone</label>
+  <button class="principal" id="entrer">Continuer</button>
+  <p class="note">Le code ne quitte pas ce téléphone. Il sert à signer chaque commande.</p>
+</form>
+
+<div id="commandes" hidden>
+  <button class="principal" data-c="etat">Voir l'état du PC</button>
+  <div class="ligne">
+    <div><label for="minutes">Minutes</label><input id="minutes" type="number" inputmode="numeric" min="1" max="999" value="30"></div>
+    <button id="rallonge">Autoriser</button>
+  </div>
+  <button data-c="debloquer">Débloquer</button>
+  <button class="rouge" data-c="eteindre" data-q="Éteindre le PC ? Les applications seront fermées après 2 minutes.">Éteindre</button>
+  <button class="rouge" data-c="bloquer" data-q="Bloquer le PC ? Il s'éteindra et restera bloqué jusqu'au déblocage.">Bloquer</button>
+  <button id="oublier">Changer de code</button>
+</div>
+
+<p id="etat" role="status"></p>
+<ul id="reponses"></ul>
+
+<script>
+"use strict";
+// Page publique et identique pour tous : l'adresse du PC arrive par le QR code, après le « # ».
+// Le navigateur n'envoie jamais cette partie au site qui héberge la page.
+const ITERATIONS = 200000;
+const PC = (function () {
+  const forme = /^([A-Za-z0-9_-]{8,40})\.([0-9a-f]{32})$/, lien = location.hash.slice(1);
+  let r = forme.exec(lien);
+  try {
+    if (r) {   // retenu pour les prochaines ouvertures, puis retiré de la barre d'adresse
+      const ancien = localStorage.getItem("controlepc");
+      if (ancien && ancien !== lien) localStorage.removeItem("controlepc-" + ancien);
+      localStorage.setItem("controlepc", lien);
+      history.replaceState(null, "", location.pathname);
+    } else r = forme.exec(localStorage.getItem("controlepc") || "");
+  } catch {}
+  return r;
+})();
+const CANAL = PC ? PC[1] : "", SEL = PC ? PC[2] : "";
+const SERVEUR = location.origin + "/";   // le relais qui fournit cette page garde aussi les commandes
+
+// SHA-256 en JavaScript : crypto.subtle est absent quand la page est ouverte depuis un fichier sur certains téléphones.
+const K = new Int32Array(64), H0 = new Int32Array(8);
+(function () {
+  const frac = x => ((x - Math.floor(x)) * 4294967296) | 0;
+  for (let n = 2, i = 0; i < 64; n++) {
+    let p = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { p = false; break; }
+    if (!p) continue;
+    if (i < 8) H0[i] = frac(Math.sqrt(n));
+    K[i++] = frac(Math.cbrt(n));
+  }
+})();
+const W = new Int32Array(64);
+function bloc(h, m, o) {   // m : mots de 32 bits
+  for (let i = 0; i < 16; i++) W[i] = m[o + i];
+  for (let i = 16; i < 64; i++) {
+    const x = W[i - 15], y = W[i - 2];
+    W[i] = (W[i - 16] + W[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3) + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10)) | 0;
+  }
+  let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+  for (let i = 0; i < 64; i++) {
+    const t = (k + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + W[i]) | 0;
+    const u = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c)) | 0;
+    k = g; g = f; f = e; e = (d + t) | 0; d = c; c = b; b = a; a = (t + u) | 0;
+  }
+  h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+}
+// Termine un hachage commencé sur `deja` octets.
+function finir(h, octets, deja) {
+  const m = new Int32Array(((octets.length + 8 >> 6) + 1) * 16);
+  for (let i = 0; i < octets.length; i++) m[i >> 2] |= octets[i] << (24 - 8 * (i & 3));
+  m[octets.length >> 2] |= 0x80 << (24 - 8 * (octets.length & 3));
+  m[m.length - 1] = (deja + octets.length) * 8;
+  for (let o = 0; o < m.length; o += 16) bloc(h, m, o);
+  return h;
+}
+const utf8 = t => new TextEncoder().encode(t);
+function enOctets(h) { const r = new Uint8Array(32); for (let i = 0; i < 32; i++) r[i] = h[i >> 2] >>> (24 - 8 * (i & 3)); return r; }
+function preparer(cle) {   // états internes de HMAC pour une clé
+  if (cle.length > 64) cle = enOctets(finir(H0.slice(), cle, 0));
+  const un = v => { const m = new Int32Array(16).fill(v * 0x01010101); for (let i = 0; i < cle.length; i++) m[i >> 2] ^= cle[i] << (24 - 8 * (i & 3)); const h = H0.slice(); bloc(h, m, 0); return h; };
+  return [un(0x36), un(0x5c)];
+}
+function hmac(p, octets) { return finir(p[1].slice(), enOctets(finir(p[0].slice(), octets, 64)), 64); }
+function deriver(code) {   // PBKDF2-HMAC-SHA256, un seul bloc de 32 octets
+  const p = preparer(utf8(code.trim().normalize())), s = utf8(SEL), d = new Uint8Array(s.length + 4);
+  d.set(s); d[s.length + 3] = 1;
+  const u = hmac(p, d), r = u.slice(), m = new Int32Array(16), h = new Int32Array(8);
+  m[8] = 0x80000000; m[15] = 96 * 8;
+  for (let i = 1; i < ITERATIONS; i++) {
+    m.set(u); h.set(p[0]); bloc(h, m, 0);
+    m.set(h); u.set(p[1]); bloc(u, m, 0);
+    for (let j = 0; j < 8; j++) r[j] ^= u[j];
+  }
+  return hexa(enOctets(r));
+}
+const hexa = o => Array.from(o, x => x.toString(16).padStart(2, "0")).join("");
+const signer = t => hexa(enOctets(hmac(preparer(Uint8Array.from(cle.match(/../g), x => parseInt(x, 16))), utf8(t))));
+
+const $ = id => document.getElementById(id);
+const NOM = "controlepc-" + CANAL + "." + SEL;
+let cle = null, suivi = 0;
+const memoire = {   // certains navigateurs refusent le stockage pour une page ouverte depuis un fichier
+  lire() { try { return localStorage.getItem(NOM); } catch { return null; } },
+  ecrire(v) { try { v ? localStorage.setItem(NOM, v) : localStorage.removeItem(NOM); return true; } catch { return false; } }
+};
+function dire(t, genre) { $("etat").textContent = t; $("etat").className = genre || ""; }
+function montrer() { $("acces").hidden = !!cle; $("commandes").hidden = !cle; }
+
+$("acces").addEventListener("submit", ev => {
+  ev.preventDefault();
+  $("entrer").disabled = true; dire("Préparation du code…");
+  setTimeout(() => {
+    cle = deriver($("code").value);
+    const garde = !$("garder").checked || memoire.ecrire(cle);
+    $("code").value = ""; $("entrer").disabled = false;
+    montrer();
+    dire(garde ? "" : "Ce navigateur ne peut pas retenir le code. Il sera redemandé.");
+  }, 50);
+});
+$("oublier").addEventListener("click", () => { cle = null; suivi++; memoire.ecrire(null); $("reponses").textContent = ""; montrer(); dire(""); $("code").focus(); });
+$("rallonge").addEventListener("click", () => {
+  const n = Number($("minutes").value);
+  if (!Number.isInteger(n) || n < 1 || n > 999) return dire("Indiquez entre 1 et 999 minutes.", "erreur");
+  envoyer("+" + n);
+});
+for (const b of document.querySelectorAll("[data-c]"))
+  b.addEventListener("click", () => { if (!b.dataset.q || confirm(b.dataset.q)) envoyer(b.dataset.c); });
+
+async function envoyer(commande) {
+  const heure = Math.floor(Date.now() / 1000), numero = hexa(crypto.getRandomValues(new Uint8Array(16)));
+  const signature = signer(["cpc1", "tel", CANAL, heure, numero, commande].join("|"));
+  const boutons = document.querySelectorAll("#commandes button");
+  boutons.forEach(b => b.disabled = true); dire("Envoi…");
+  try {
+    const r = await fetch(SERVEUR + CANAL, { method: "POST", body: ["cpc1", heure, numero, commande, signature].join(".") });
+    if (!r.ok) throw new Error("le relais a répondu « erreur " + r.status + " », réessayez plus tard");
+    const m = await r.json();
+    if (Math.abs(m.time - heure) > 300) dire("L'heure du téléphone est fausse : le PC refusera la commande. Réglez l'heure automatique.", "erreur");
+    else {
+      dire("Commande envoyée. Le PC répond en une minute environ s'il est allumé." +
+        (/bloquer$/.test(commande) ? " S'il est éteint, l'ordre reste valable 3 jours et demi." : ""), "ok");
+      suivre(m.time);
+    }
+  } catch (x) {
+    dire("Commande non envoyée : " + (x instanceof TypeError ? "le téléphone n'arrive pas à joindre le relais, vérifiez sa connexion" : x.message) + ".", "erreur");
+  }
+  boutons.forEach(b => b.disabled = false);
+}
+
+// Cherche les réponses signées du PC pendant 5 minutes après la dernière commande.
+async function suivre(depuis) {
+  const moi = ++suivi, vus = new Set();
+  for (let i = 0; i < 30; i++) {
+    await new Promise(f => setTimeout(f, 10000));
+    if (moi !== suivi) return;
+    let brut;
+    try { brut = await (await fetch(SERVEUR + CANAL + "/json?poll=1&since=" + encodeURIComponent(depuis))).text(); } catch { continue; }
+    if (moi !== suivi) return;
+    for (const l of brut.split("\n")) {
+      let m; try { m = JSON.parse(l); } catch { continue; }
+      if (m.event !== "message" || vus.has(m.id)) continue;
+      vus.add(m.id);
+      const r = /^(PC : [^]*)\n#(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(m.message || "");
+      if (r && r[4] === signer(["cpc1", "pc", CANAL, r[2], r[3], r[1]].join("|")) && Math.abs(m.time - r[2]) <= 300) afficher(r[1], m.time);
+      else if (/^PC : commande refusée/.test(m.message || "")) dire("Le PC a refusé une commande. Vérifiez le code secret.", "erreur");
+    }
+  }
+}
+function afficher(texte, heure) {
+  const li = document.createElement("li"), t = document.createElement("time");
+  t.textContent = new Date(heure * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  li.append(t, texte.replace(/^PC : /, "")); $("reponses").prepend(li);
+}
+
+window.addEventListener("hashchange", () => location.reload());   // nouveau QR code scanné, page déjà ouverte
+if (!PC) { $("acces").hidden = true; dire("Sur l'ordinateur, ouvrez Contrôle PC, page « Téléphone », et scannez le QR code avec ce téléphone.", "erreur"); }
+else { cle = memoire.lire(); montrer(); }
+</script>
+</body>
+</html>
