@@ -200,7 +200,7 @@ async function envoyer(commande) {
     const m = await r.json();
     if (Math.abs(m.time - heure) > 300) dire("L'heure du téléphone est fausse : le PC refusera la commande. Réglez l'heure automatique.", "erreur");
     else {
-      dire("Commande envoyée. Le PC répond en une minute environ s'il est allumé." +
+      dire("Commande envoyée. Le PC répond en quelques secondes s'il est allumé." +
         (/bloquer$|^horaires/.test(commande) ? " S'il est en veille ou éteint, l'ordre reste valable 3 jours et demi." : ""), "ok");
       suivre(m.time, commande);
       envoye = true;
@@ -220,20 +220,21 @@ async function voirPresence() {
   if (!r || r[6] !== signer(["cpc1", "pc", CANAL, r[4], r[5], r[1]].join("|")) || Math.abs(m.time - r[4]) > 300) { situation = ""; $("presence").hidden = true; return; }
   const quand = new Date(Date.now() - (m.now - m.time) * 1000), i = Object.fromEntries(r[3].split(";").filter(Boolean).map(x => x.split("=")));
   const h = (quand.toDateString() === new Date().toDateString() ? "" : quand.toLocaleDateString("fr-FR", { weekday: "long" }) + " ") + quand.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-  const ici = r[2] === "allume" && m.now - m.time < 180;
+  const ici = r[2] === "allume" && m.now - m.time < 150;
   let titre, detail = "";
   if (r[2] === "veille") titre = "En veille depuis " + h;
   else if (r[2] === "arret") titre = "Éteint depuis " + h;
   else if (r[2] === "ferme") { titre = "Éteint depuis " + h; detail = "Ou en veille, sans session ouverte."; }
   else {
-    titre = ici ? "Allumé et connecté" : "Plus de nouvelles depuis " + h;
+    const dort = !ici && i.ecran === "0";
+    titre = ici ? "Allumé et connecté" : (dort ? "Sans doute en veille depuis " : "Plus de nouvelles depuis ") + h;
     const l = [];
     if (i.bloque === "1") l.push("Bloqué par un parent.");
-    l.push(["Aucune session ouverte.", "Session ouverte, mais verrouillée ou inutilisée.", i.ecran === "0" ? "Session ouverte, écran éteint." : "Quelqu'un utilise le PC."][i.session] || "");
+    if (!dort) l.push(["Aucune session ouverte.", "Session ouverte, mais verrouillée ou inutilisée.", i.ecran === "0" ? "Session ouverte, écran éteint." : "Quelqu'un utilise le PC."][i.session] || "");
     if (i.batterie) l.push("Batterie : " + i.batterie + "\u00a0%, " + (i.secteur === "1" ? "branché." : "débranché."));
-    detail = ici ? l.join(" ") : "Il est peut-être en veille, éteint de force, sans batterie ou sans Internet. Avant : " + l.join(" ");
+    detail = ici ? l.join(" ") : dort ? "L'écran s'est éteint, puis le PC n'a plus rien envoyé. " + l.join(" ") : "Il est peut-être en veille, éteint de force, sans batterie ou sans Internet. Avant : " + l.join(" ");
   }
-  situation = titre + ".";
+  situation = ici ? "" : titre + ".";
   const b = document.createElement("b"); b.textContent = titre;
   $("presence").replaceChildren(b, detail); $("presence").className = ici ? "ok" : ""; $("presence").hidden = false;
 }
@@ -277,15 +278,15 @@ async function suivre(depuis, commande) {
   const moi = ++suivi, debut = Date.now();
   let repondu = false;
   while (Date.now() - debut < (repondu ? 300000 : 10800000)) {
-    await new Promise(f => setTimeout(f, Date.now() - debut < 300000 ? 5000 : 30000));
+    await new Promise(f => setTimeout(f, Date.now() - debut < 60000 ? 2000 : Date.now() - debut < 300000 ? 5000 : 30000));
     if (moi !== suivi) return;
     if (document.hidden) continue;
     await relever(depuis);
     if (moi !== suivi) return;
-    if (derniere >= debut && !repondu) { repondu = true; dire("Le PC a répondu.", "ok"); voirPresence(); }
+    if (derniere >= debut && !repondu) { repondu = true; dire("Le PC a répondu.", "ok"); setTimeout(voirPresence, 2500); }
     const s = Math.round((Date.now() - debut) / 1000);
-    if (!repondu && s < 150) dire("Commande envoyée. Attente de la réponse du PC… " + s + " s", "ok");
-    else if (!repondu) dire((/^(En|Ét|Pl)/.test(situation) ? "Le PC ne répond pas. " + situation : "Le PC ne répond pas : il est sans doute en veille, éteint ou sans Internet.") + " " + attente(commande), "erreur");
+    if (!repondu && s < (situation ? 12 : 80)) dire("Commande envoyée. Attente de la réponse du PC… " + s + " s", "ok");
+    else if (!repondu) dire((situation ? "Le PC ne répond pas. " + situation : "Le PC ne répond pas : il est sans doute en veille, éteint ou sans Internet.") + " " + attente(commande), "erreur");
   }
 }
 // Horaires : le PC envoie les siens, on les modifie, on les renvoie signés.
@@ -335,7 +336,7 @@ $("copier").addEventListener("click", () => {
 });
 $("regler").addEventListener("click", () => {
   edition = true; modifie = false; montrer(); remplir();
-  if (!reglages) $("lecture").textContent = "Lecture des horaires du PC… Une minute environ, s'il est allumé.";
+  if (!reglages) $("lecture").textContent = "Lecture des horaires du PC… Quelques secondes, s'il est allumé.";
   envoyer("reglages");
 });
 $("retour").addEventListener("click", () => { edition = false; montrer(); });

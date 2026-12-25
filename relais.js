@@ -29,7 +29,7 @@ export default {
 };
 
 const reponse = (corps, status = 200) =>
-  new Response(corps, { status, headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" } });
+  new Response(corps, { status, headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-heure": String(Math.floor(Date.now() / 1000)) } });
 const erreur = (status, error) => reponse(JSON.stringify({ http: status, error }) + "\n", status);
 
 /// Un canal par PC.
@@ -38,6 +38,7 @@ export class Canal extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS messages (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, heure INTEGER NOT NULL, texte TEXT NOT NULL)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS par_heure ON messages (heure, n)");   // le PC interroge le relais toutes les 5 secondes
     this.sql.exec("CREATE TABLE IF NOT EXISTS presence (n INTEGER PRIMARY KEY CHECK (n = 1), heure INTEGER NOT NULL, texte TEXT NOT NULL)");
   }
 
@@ -63,7 +64,7 @@ export class Canal extends DurableObject {
 
   lire(depuis) {
     const debut = Math.max(depuis, Math.floor(Date.now() / 1000) - GARDE);
-    return this.sql.exec("SELECT id, heure, texte FROM messages WHERE heure >= ? ORDER BY n", debut).toArray()
+    return this.sql.exec("SELECT id, heure, texte FROM messages WHERE heure >= ? ORDER BY heure, n", debut).toArray()
       .map(l => ({ id: l.id, time: l.heure, event: "message", message: l.texte }));
   }
 
