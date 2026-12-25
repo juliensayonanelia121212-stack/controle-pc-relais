@@ -28,6 +28,7 @@
   li time { color: var(--discret); margin-right: 8px; }
   .jour { border-top: 1px solid var(--trait); padding: 10px 0 14px; } .jour .case { margin: 0 0 4px; font-weight: 600; }
   .jour label:not(.case) { margin: 4px 0; font-size: 15px; color: var(--discret); } .jour select, .jour input[type=number] { height: 48px; padding: 0 6px; } .jour :disabled { opacity: .5; }
+  #presence { margin: 0 0 14px; padding: 12px; border: 1px solid var(--trait); border-radius: 8px; } #presence b { display: block; } #presence.ok b { color: var(--vert); }
   h2 { font-size: 20px; margin: 4px 0; }
   [hidden] { display: none !important; }
 </style>
@@ -46,6 +47,8 @@
   <button class="principal" id="entrer">Continuer</button>
   <p class="note">Le code ne quitte pas ce téléphone. Il sert à signer chaque commande.</p>
 </form>
+
+<p id="presence" role="status" hidden></p>
 
 <div id="commandes" hidden>
   <button class="principal" data-c="etat">Voir l'état du PC</button>
@@ -176,7 +179,7 @@ $("acces").addEventListener("submit", ev => {
     dire(garde ? "" : "Ce navigateur ne peut pas retenir le code. Il sera redemandé.");
   }, 50);
 });
-$("oublier").addEventListener("click", () => { cle = null; suivi++; edition = false; reglages = null; reglagesHeure = 0; memoire.ecrire(null); $("reponses").textContent = ""; vus.clear(); montrer(); dire(""); $("code").focus(); });
+$("oublier").addEventListener("click", () => { cle = null; suivi++; edition = false; reglages = null; reglagesHeure = 0; memoire.ecrire(null); $("reponses").textContent = ""; $("presence").hidden = true; situation = ""; vus.clear(); montrer(); dire(""); $("code").focus(); });
 $("rallonge").addEventListener("click", () => {
   const n = Number($("minutes").value);
   if (!Number.isInteger(n) || n < 1 || n > 999) return dire("Indiquez entre 1 et 999 minutes.", "erreur");
@@ -208,6 +211,33 @@ async function envoyer(commande) {
   boutons.forEach(b => b.disabled = false);
   return envoye;
 }
+
+// Dernier signe de vie du PC. Le relais n'en garde qu'un ; le PC en envoie un par minute, et un autre avant la veille ou l'arrêt.
+let situation = "";
+async function voirPresence() {
+  let m; try { m = await (await fetch(SERVEUR + CANAL + "/presence")).json(); } catch { return; }
+  const r = cle && /^(PRESENCE ([a-z]+)([a-z0-9=;]*))\n#(\d+)\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(m.message || "");
+  if (!r || r[6] !== signer(["cpc1", "pc", CANAL, r[4], r[5], r[1]].join("|")) || Math.abs(m.time - r[4]) > 300) { situation = ""; $("presence").hidden = true; return; }
+  const quand = new Date(Date.now() - (m.now - m.time) * 1000), i = Object.fromEntries(r[3].split(";").filter(Boolean).map(x => x.split("=")));
+  const h = (quand.toDateString() === new Date().toDateString() ? "" : quand.toLocaleDateString("fr-FR", { weekday: "long" }) + " ") + quand.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const ici = r[2] === "allume" && m.now - m.time < 180;
+  let titre, detail = "";
+  if (r[2] === "veille") titre = "En veille depuis " + h;
+  else if (r[2] === "arret") titre = "Éteint depuis " + h;
+  else if (r[2] === "ferme") { titre = "Éteint depuis " + h; detail = "Ou en veille, sans session ouverte."; }
+  else {
+    titre = ici ? "Allumé et connecté" : "Plus de nouvelles depuis " + h;
+    const l = [];
+    if (i.bloque === "1") l.push("Bloqué par un parent.");
+    l.push(["Aucune session ouverte.", "Session ouverte, mais verrouillée ou inutilisée.", i.ecran === "0" ? "Session ouverte, écran éteint." : "Quelqu'un utilise le PC."][i.session] || "");
+    if (i.batterie) l.push("Batterie : " + i.batterie + "\u00a0%, " + (i.secteur === "1" ? "branché." : "débranché."));
+    detail = ici ? l.join(" ") : "Il est peut-être en veille, éteint de force, sans batterie ou sans Internet. Avant : " + l.join(" ");
+  }
+  situation = titre + ".";
+  const b = document.createElement("b"); b.textContent = titre;
+  $("presence").replaceChildren(b, detail); $("presence").className = ici ? "ok" : ""; $("presence").hidden = false;
+}
+setInterval(() => { if (cle && !document.hidden) voirPresence(); }, 30000);
 
 // Affiche les réponses signées du PC. Relit tout depuis `depuis` : rien n'est perdu si la page a été fermée entre-temps.
 const vus = new Set();
@@ -252,10 +282,10 @@ async function suivre(depuis, commande) {
     if (document.hidden) continue;
     await relever(depuis);
     if (moi !== suivi) return;
-    if (derniere >= debut && !repondu) { repondu = true; dire("Le PC a répondu.", "ok"); }
+    if (derniere >= debut && !repondu) { repondu = true; dire("Le PC a répondu.", "ok"); voirPresence(); }
     const s = Math.round((Date.now() - debut) / 1000);
     if (!repondu && s < 150) dire("Commande envoyée. Attente de la réponse du PC… " + s + " s", "ok");
-    else if (!repondu) dire("Le PC ne répond pas : il est sans doute en veille, éteint ou sans Internet. " + attente(commande), "erreur");
+    else if (!repondu) dire((/^(En|Ét|Pl)/.test(situation) ? "Le PC ne répond pas. " + situation : "Le PC ne répond pas : il est sans doute en veille, éteint ou sans Internet.") + " " + attente(commande), "erreur");
   }
 }
 // Horaires : le PC envoie les siens, on les modifie, on les renvoie signés.
@@ -323,7 +353,7 @@ $("horaires").addEventListener("submit", async ev => {
   if (await envoyer("horaires:" + l.join(";"))) { modifie = false; edition = false; montrer(); }
 });
 
-function reprendre() { if (cle && !document.hidden) relever(Math.floor(Date.now() / 1000) - 3600); }   // réponses de la dernière heure
+function reprendre() { if (cle && !document.hidden) voirPresence(), relever(Math.floor(Date.now() / 1000) - 3600); }   // réponses de la dernière heure
 document.addEventListener("visibilitychange", reprendre);
 
 function afficher(texte, heure) {
